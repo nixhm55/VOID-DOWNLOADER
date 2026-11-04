@@ -1,8 +1,0 @@
-{
-  "rewrites": [
-    {
-      "source": "/__void_api/:path*",
-      "destination": "/api/void-api/:path*"
-    }
-  ]
-}
