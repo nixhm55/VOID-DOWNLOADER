@@ -208,17 +208,15 @@ export function formatMinimalArtist(rawArtist?: string): string {
 }
 
 /**
- * Four quality sections:
+ * Three quality sections:
  * 1. High
  * 2. Very High
  * 3. Lossless
- * 4. Hi-Res Lossless (All Apple Music tracks)
  */
 export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
   'High',
   'Very High',
   'Lossless',
-  'Hi-Res Lossless',
 ] as const;
 
 export function SearchCategoryTabs({
