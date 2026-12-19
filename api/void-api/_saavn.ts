@@ -20,6 +20,11 @@ const SAAVN_HEADERS: Record<string, string> = {
   Cookie: 'L=english%2Chindi%2Cmalayalam%2Ctamil%2Ctelugu%2Cpunjabi%2Ckannada%2Carabic; gdpr_acceptance=true; DL=english',
 };
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * PURE-TYPESCRIPT DES-ECB DECRYPTOR (FIPS 46-3)
+ * Avoids Node 20+/OpenSSL 3 legacy cipher errors on Vercel Serverless.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
 const IP = [
   58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4,
   62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8,
@@ -220,6 +225,7 @@ export function decryptSaavnMediaUrl(encryptedBase64: string): string {
       out.set(decryptedBlock, offset);
     }
 
+    // Remove PKCS#5 / PKCS#7 padding
     const pad = out[out.length - 1];
     const end = pad >= 1 && pad <= 8 ? out.length - pad : out.length;
     const url = Buffer.from(out.subarray(0, end)).toString('utf8').trim();
@@ -228,6 +234,10 @@ export function decryptSaavnMediaUrl(encryptedBase64: string): string {
     return '';
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * NORMALIZERS (Matches sumitkolhe / saavn.dev / elitejiosaavn schema)
+ * ═══════════════════════════════════════════════════════════════════════════ */
 
 function decodeEntities(str: string): string {
   return String(str || '')
@@ -349,23 +359,19 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 4500, headers?: Rec
   }
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * PUBLIC SERVER FUNCTIONS (Unofficial JioSaavn APIs FIRST + Official Backup)
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
 export async function saavnSearchSongs(query: string, page = 1, limit = 20): Promise<any[]> {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) return [];
 
-  const officialUrl =
-    `${OFFICIAL_SAAVN_API}?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0` +
-    `&q=${encodeURIComponent(cleanQuery)}&p=${Math.max(1, page)}&n=${Math.min(50, Math.max(1, limit))}`;
-  const officialData = await fetchJsonWithTimeout(officialUrl, 4500);
-  if (officialData && Array.isArray(officialData.results)) {
-    const normalized = officialData.results.map(normalizeOfficialSong).filter(Boolean);
-    if (normalized.length > 0) return normalized;
-  }
-
+  // 1. Unofficial JioSaavn APIs FIRST (full catalog & best popularity ranking)
   for (const base of BACKUP_SAAVN_MIRRORS) {
     const data = await fetchJsonWithTimeout(
       `${base}/search/songs?query=${encodeURIComponent(cleanQuery)}&page=${page}&limit=${limit}`,
-      3500,
+      4200,
       { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
     );
     const list = Array.isArray(data?.data?.results)
@@ -376,12 +382,40 @@ export async function saavnSearchSongs(query: string, page = 1, limit = 20): Pro
     if (list.length > 0) return list;
   }
 
+  // 2. Official JioSaavn API as last-resort backup
+  const officialUrl =
+    `${OFFICIAL_SAAVN_API}?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0` +
+    `&q=${encodeURIComponent(cleanQuery)}&p=${Math.max(1, page)}&n=${Math.min(50, Math.max(1, limit))}`;
+  const officialData = await fetchJsonWithTimeout(officialUrl, 4500);
+  if (officialData && Array.isArray(officialData.results)) {
+    const normalized = officialData.results
+      .map(normalizeOfficialSong)
+      .filter(Boolean);
+    if (normalized.length > 0) {
+      return normalized;
+    }
+  }
+
   return [];
 }
 
 export async function saavnSearchArtists(query: string, limit = 5): Promise<any[]> {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) return [];
+
+  for (const base of BACKUP_SAAVN_MIRRORS) {
+    const data = await fetchJsonWithTimeout(
+      `${base}/search/artists?query=${encodeURIComponent(cleanQuery)}&limit=${limit}`,
+      3800,
+      { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
+    );
+    const list = Array.isArray(data?.data?.results)
+      ? data.data.results
+      : Array.isArray(data?.results)
+        ? data.results
+        : [];
+    if (list.length > 0) return list;
+  }
 
   const officialUrl =
     `${OFFICIAL_SAAVN_API}?__call=search.getArtistResults&_format=json&_marker=0&api_version=4&ctx=web6dot0` +
@@ -392,26 +426,26 @@ export async function saavnSearchArtists(query: string, limit = 5): Promise<any[
     if (normalized.length > 0) return normalized;
   }
 
-  for (const base of BACKUP_SAAVN_MIRRORS) {
-    const data = await fetchJsonWithTimeout(
-      `${base}/search/artists?query=${encodeURIComponent(cleanQuery)}&limit=${limit}`,
-      3200,
-      { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
-    );
-    const list = Array.isArray(data?.data?.results)
-      ? data.data.results
-      : Array.isArray(data?.results)
-        ? data.results
-        : [];
-    if (list.length > 0) return list;
-  }
-
   return [];
 }
 
 export async function saavnArtistSongs(artistId: string, page = 0): Promise<any[]> {
   const cleanId = String(artistId || '').trim();
   if (!cleanId) return [];
+
+  for (const base of BACKUP_SAAVN_MIRRORS) {
+    const data = await fetchJsonWithTimeout(
+      `${base}/artists/${encodeURIComponent(cleanId)}/songs?page=${page}&sortBy=popularity&sortOrder=desc`,
+      4000,
+      { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
+    );
+    const list = Array.isArray(data?.data?.songs)
+      ? data.data.songs
+      : Array.isArray(data?.data?.results)
+        ? data.data.results
+        : [];
+    if (list.length > 0) return list;
+  }
 
   const officialUrl =
     `${OFFICIAL_SAAVN_API}?__call=artist.getArtistPageDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0` +
@@ -423,26 +457,22 @@ export async function saavnArtistSongs(artistId: string, page = 0): Promise<any[
     if (normalized.length > 0) return normalized;
   }
 
-  for (const base of BACKUP_SAAVN_MIRRORS) {
-    const data = await fetchJsonWithTimeout(
-      `${base}/artists/${encodeURIComponent(cleanId)}/songs?page=${page}&sortBy=popularity&sortOrder=desc`,
-      3500,
-      { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
-    );
-    const list = Array.isArray(data?.data?.songs)
-      ? data.data.songs
-      : Array.isArray(data?.data?.results)
-        ? data.data.results
-        : [];
-    if (list.length > 0) return list;
-  }
-
   return [];
 }
 
 export async function saavnGetSongById(songId: string): Promise<any | null> {
   const cleanId = String(songId || '').trim();
   if (!cleanId) return null;
+
+  for (const base of BACKUP_SAAVN_MIRRORS) {
+    const data = await fetchJsonWithTimeout(
+      `${base}/songs/${encodeURIComponent(cleanId)}`,
+      3800,
+      { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
+    );
+    const song = Array.isArray(data?.data) ? data.data[0] : data?.data;
+    if (song) return song;
+  }
 
   const officialUrl =
     `${OFFICIAL_SAAVN_API}?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0` +
@@ -454,16 +484,6 @@ export async function saavnGetSongById(songId: string): Promise<any | null> {
   if (rawSong) {
     const normalized = normalizeOfficialSong(rawSong);
     if (normalized) return normalized;
-  }
-
-  for (const base of BACKUP_SAAVN_MIRRORS) {
-    const data = await fetchJsonWithTimeout(
-      `${base}/songs/${encodeURIComponent(cleanId)}`,
-      3200,
-      { 'User-Agent': SAAVN_HEADERS['User-Agent'], Accept: 'application/json' }
-    );
-    const song = Array.isArray(data?.data) ? data.data[0] : data?.data;
-    if (song) return song;
   }
 
   return null;
