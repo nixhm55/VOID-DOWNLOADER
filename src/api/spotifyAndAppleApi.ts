@@ -250,6 +250,38 @@ async function fetchBackendThreeTierResults(
   }
 }
 
+interface CatalogArtRow {
+  trackName?: string;
+  artistName?: string;
+  collectionName?: string;
+  artworkUrl100?: string;
+}
+
+async function fetchOptionalHighResCatalogArt(
+  cleanQuery: string,
+  externalSignal?: AbortSignal,
+): Promise<CatalogArtRow[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3200);
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const res = await fetch(
+      `/__void_api/itunes-search?term=${encodeURIComponent(cleanQuery)}&limit=15`,
+      { signal: controller.signal },
+    );
+    if (!res.ok) return [];
+    const data: any = await res.json();
+    return Array.isArray(data?.results) ? (data.results as CatalogArtRow[]) : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Searches Spotify tracks (`source: 'Spotify'`) for the "Very High" category.
  */
@@ -282,7 +314,7 @@ export async function searchSpotifyTracks(
     seenKeys.add(k);
 
     const matchedArtRow = catalogArtRows.find(
-      (row) =>
+      (row: CatalogArtRow) =>
         titlesMatch(row?.trackName, track.name) &&
         (!row?.artistName || titlesMatch(row?.artistName, track.artist)),
     );
