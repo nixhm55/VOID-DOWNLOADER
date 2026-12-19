@@ -1,5 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
+import {
+  saavnSearchSongs,
+  saavnSearchArtists,
+  saavnArtistSongs,
+  saavnGetSongById,
+} from './_saavn.js';
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -173,15 +179,20 @@ const INNERTUBE_CLIENTS = [
 
 const PIPED_INSTANCES = [
   'https://pipedapi.kavin.rocks',
-  'https://pipedapi.tokhmi.xyz',
   'https://api.piped.private.coffee',
   'https://pipedapi.ducks.party',
+  'https://api-piped.mha.fi',
+  'https://piped-api.garudalinux.org',
+  'https://pipedapi.tokhmi.xyz',
+  'https://pipedapi.moomoo.me',
+  'https://pipedapi.syncpundit.io',
 ];
 
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://yewtu.be',
+  'https://inv.tux.pizza',
 ];
 
 async function tryInnerTubeVideoId(videoId: string): Promise<CachedYtStream | null> {
@@ -438,21 +449,8 @@ async function resolveCatalogAudioFallbackServer(
     if (candidateQueries.length === 0) return null;
 
     const jioPromises = candidateQueries.slice(0, 3).map(async (q): Promise<CachedYtStream | null> => {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 2600);
       try {
-        const jioRes = await fetch(
-          `https://elitejiosaavn-api.vercel.app/api/search/songs?query=${encodeURIComponent(q)}&page=1&limit=8`,
-          { signal: ctrl.signal }
-        );
-        if (!jioRes.ok) return null;
-        const jioJson: any = await jioRes.json();
-        const songs: any[] = Array.isArray(jioJson?.data?.results)
-          ? jioJson.data.results
-          : Array.isArray(jioJson?.results)
-            ? jioJson.results
-            : [];
-
+        const songs: any[] = await saavnSearchSongs(q, 1, 8);
         for (const song of songs) {
           const urls: any[] = Array.isArray(song?.downloadUrl) ? song.downloadUrl : [];
           const best =
@@ -475,8 +473,6 @@ async function resolveCatalogAudioFallbackServer(
         return null;
       } catch {
         return null;
-      } finally {
-        clearTimeout(timer);
       }
     });
 
@@ -886,6 +882,63 @@ export function createVoidGatewayHandler() {
     }
 
     const parsed = new URL(rawUrl, 'http://localhost');
+
+    // Self-Hosted Official JioSaavn API Gateway (direct api.php + DES-ECB decryptor + mirror failover)
+    if (parsed.pathname.startsWith('/__void_api/saavn/')) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      const subPath = parsed.pathname.slice('/__void_api/saavn'.length);
+      try {
+        if (subPath === '/search/songs') {
+          const query = (parsed.searchParams.get('query') || parsed.searchParams.get('q') || '').trim();
+          const page = Math.max(1, Number(parsed.searchParams.get('page')) || 1);
+          const limit = Math.min(40, Math.max(1, Number(parsed.searchParams.get('limit')) || 20));
+          const results = query ? await saavnSearchSongs(query, page, limit) : [];
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, data: { total: results.length, start: (page - 1) * limit + 1, results } }));
+          return;
+        }
+        if (subPath === '/search/artists') {
+          const query = (parsed.searchParams.get('query') || parsed.searchParams.get('q') || '').trim();
+          const limit = Math.min(20, Math.max(1, Number(parsed.searchParams.get('limit')) || 5));
+          const results = query ? await saavnSearchArtists(query, limit) : [];
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, data: { results } }));
+          return;
+        }
+        if (subPath === '/artists/by-name') {
+          const query = (parsed.searchParams.get('query') || parsed.searchParams.get('q') || '').trim();
+          const results = query ? await saavnSearchArtists(query, 3) : [];
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, data: { artist: results[0] || null } }));
+          return;
+        }
+        const artistSongsMatch = subPath.match(/^\/artists\/([^/]+)\/songs$/);
+        if (artistSongsMatch) {
+          const artistId = decodeURIComponent(artistSongsMatch[1]);
+          const page = Math.max(0, Number(parsed.searchParams.get('page')) || 0);
+          const songs = await saavnArtistSongs(artistId, page);
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, data: { songs } }));
+          return;
+        }
+        const songByIdMatch = subPath.match(/^\/songs\/([^/]+)$/);
+        if (songByIdMatch) {
+          const songId = decodeURIComponent(songByIdMatch[1]);
+          const song = await saavnGetSongById(songId);
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, data: song ? [song] : [] }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end(JSON.stringify({ success: false, error: 'Unknown Saavn endpoint' }));
+      } catch (err: any) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ success: false, error: err?.message || 'Saavn gateway error' }));
+      }
+      return;
+    }
+
 
     /* ═══════════════════════════════════════════════════════════════════════
      * AUTHORIZED APPLE MUSIC SUBSCRIBED CATALOG & WEBPLAYBACK ROUTES
@@ -1693,95 +1746,6 @@ export function createVoidGatewayHandler() {
     }
 
     
-    /* ═══════════════════════════════════════════════════════════════════════
-     * AUTHORIZED APPLE MUSIC SUBSCRIBED CATALOG ROUTE
-     * ═══════════════════════════════════════════════════════════════════════ */
-    if (parsed.pathname === '/__void_api/apple-music/search') {
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      const q = (parsed.searchParams.get('q') || parsed.searchParams.get('term') || '').trim();
-      const storefront = (parsed.searchParams.get('storefront') || 'in').toLowerCase();
-      const limit = Math.min(25, Math.max(1, Number(parsed.searchParams.get('limit')) || 15));
-
-      if (!q) {
-        res.statusCode = 200;
-        res.end(JSON.stringify({ results: [] }));
-        return;
-      }
-
-      try {
-        const appleApiUrl = `https://amp-api.music.apple.com/v1/catalog/${storefront}/search?term=${encodeURIComponent(q)}&types=songs&limit=${limit}&l=en-US`;
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 6500);
-
-        const apiRes = await fetch(appleApiUrl, {
-          headers: {
-            'Authorization': `Bearer ${process.env.APPLE_MUSIC_DEVELOPER_TOKEN || "` + devToken + `"}`,
-            'media-user-token': process.env.APPLE_MUSIC_MEDIA_USER_TOKEN || "` + mut + `",
-            'Origin': 'https://music.apple.com',
-            'Referer': 'https://music.apple.com/',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Safari/605.1.15',
-          },
-          signal: ctrl.signal,
-        });
-        clearTimeout(timer);
-
-        if (!apiRes.ok) {
-          res.statusCode = apiRes.status;
-          res.end(JSON.stringify({ error: `Apple Music API responded with ${apiRes.status}`, results: [] }));
-          return;
-        }
-
-        const data: any = await apiRes.json();
-        const songs = Array.isArray(data?.results?.songs?.data) ? data.results.songs.data : [];
-        const mapped = songs.map((s: any) => {
-          const attr = s?.attributes || {};
-          const rawArt = String(attr?.artwork?.url || '');
-          const image = rawArt
-            ? rawArt.replace('{w}x{h}bb', '1200x1200bb').replace('{w}x{h}', '1200x1200bb')
-            : '';
-          const duration = Math.round(Number(attr?.durationInMillis || 0) / 1000);
-          const traits = Array.isArray(attr?.audioTraits) ? attr.audioTraits : [];
-          const isHiRes = traits.includes('hi-res-lossless');
-          const isLossless = isHiRes || traits.includes('lossless');
-          const previewUrl = Array.isArray(attr?.previews) && attr.previews[0]?.url ? attr.previews[0].url : '';
-
-          return {
-            id: `apple-music:${s.id}`,
-            appleId: s.id,
-            name: attr.name || 'Unknown Track',
-            artist: attr.artistName || 'Unknown Artist',
-            album: attr.albumName || 'Apple Music',
-            image,
-            duration,
-            isrc: attr.isrc || null,
-            audioTraits: traits,
-            isLossless,
-            previewUrl,
-            downloadUrl: previewUrl,
-            source: 'Apple Music',
-            qualityBadge: isLossless ? 'Lossless' : 'High (256kbps)',
-            codec: isLossless ? 'ALAC' : 'AAC-LC',
-            format: isHiRes
-              ? 'ALAC Lossless (24-bit/96kHz · Apple Music)'
-              : isLossless
-                ? 'ALAC Lossless (16-bit/44.1kHz · Apple Music)'
-                : 'AAC (256kbps · Apple Music)',
-            bitDepth: isHiRes ? 24 : isLossless ? 16 : undefined,
-            sampleRate: isHiRes ? 96000 : isLossless ? 44100 : undefined,
-            qualityVerified: true,
-          };
-        });
-
-        res.statusCode = 200;
-        res.end(JSON.stringify({ results: mapped }));
-      } catch (err: any) {
-        res.statusCode = 500;
-        res.end(JSON.stringify({ error: err?.message || 'Failed to search Apple Music', results: [] }));
-      }
-      return;
-    }
-
     if (parsed.pathname === '/__void_api/itunes-search') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1949,6 +1913,77 @@ export function createVoidGatewayHandler() {
       res.setHeader('Content-Type', cover.mimeType || 'image/jpeg');
       res.setHeader('Content-Length', String(cover.bytes.byteLength));
       res.end(Buffer.from(cover.bytes));
+      return;
+    }
+
+    if (
+      parsed.pathname === '/__void_api/ollama/web-search' ||
+      parsed.pathname === '/api/ollama/web-search'
+    ) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      const query = (parsed.searchParams.get('query') || parsed.searchParams.get('q') || '').trim();
+      const maxResults = Math.min(10, Math.max(1, Number(parsed.searchParams.get('max_results')) || 5));
+      const apiKey =
+        process.env.OLLAMA_API_KEY ||
+        '6138fe4e78c04b27ad3dfd0dd317754f.irz9p6h-CI84FSYZ8S027vkU';
+
+      if (!query) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'Missing required parameter: query' }));
+        return;
+      }
+
+      try {
+        const upstream = await fetch('https://ollama.com/api/web_search', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ query, max_results: maxResults }),
+        });
+        res.statusCode = upstream.status;
+        res.end(await upstream.text());
+      } catch (err: any) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: err?.message || 'Ollama webSearch failed' }));
+      }
+      return;
+    }
+
+    if (
+      parsed.pathname === '/__void_api/ollama/web-fetch' ||
+      parsed.pathname === '/api/ollama/web-fetch'
+    ) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      const url = (parsed.searchParams.get('url') || '').trim();
+      const apiKey =
+        process.env.OLLAMA_API_KEY ||
+        '6138fe4e78c04b27ad3dfd0dd317754f.irz9p6h-CI84FSYZ8S027vkU';
+
+      if (!url) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'Missing required parameter: url' }));
+        return;
+      }
+
+      try {
+        const upstream = await fetch('https://ollama.com/api/web_fetch', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ url }),
+        });
+        res.statusCode = upstream.status;
+        res.end(await upstream.text());
+      } catch (err: any) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: err?.message || 'Ollama webFetch failed' }));
+      }
       return;
     }
 

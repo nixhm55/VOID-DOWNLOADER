@@ -3,9 +3,8 @@
  *
  * 1. "Hi-Res Lossless" (`Apple Music`):
  *    - 100% Pure Apple Music — NEVER mixes or substitutes JioSaavn, Jamendo, or YouTube audio!
- *    - Queries Apple Music's official AMP Catalog API (`amp-api.music.apple.com/v1/catalog/in/search`)
- *      using the user's subscribed `Developer Token` and `media-user-token` (via `/__void_api/apple-music/search`
- *      and direct AMP Web API), returning genuine Apple Music track IDs, exact Apple Music song titles
+ *    - Queries the Railway Apple Music backend (`/apple-music/search`), returning genuine
+ *      Apple Music track IDs, exact Apple Music song titles
  *      (e.g., `Sadeness (Part I) [Radio Edit]`), exact Apple Music durations, uncropped 1200x1200 `mzstatic.com`
  *      artwork, `audioTraits` (`hi-res-lossless`, `lossless`), and genuine Apple Music audio streams.
  * 2. "Very High" (`Spotify`):
@@ -18,6 +17,16 @@ import { type SearchResult, cleanCanonicalTrackTitle } from './quality';
 import { SEARCH_BACKEND_URL } from './youtubeApi';
 
 const PROVIDER_TIMEOUT_MS = 4800;
+
+export const APPLE_MUSIC_BACKEND_URL = 'https://void-backend-production-8ec2.up.railway.app';
+
+export function appleMusicBackendUrl(
+  endpoint: 'search' | 'stream' | 'webplayback' | 'download',
+  params: Record<string, string>,
+): string {
+  const query = new URLSearchParams(params);
+  return `${APPLE_MUSIC_BACKEND_URL}/apple-music/${endpoint}?${query.toString()}`;
+}
 
 export const APPLE_DEV_TOKEN =
   (import.meta as any).env?.VITE_APPLE_MUSIC_DEVELOPER_TOKEN ||
@@ -241,42 +250,6 @@ async function fetchBackendThreeTierResults(
   }
 }
 
-async function fetchOptionalHighResCatalogArt(
-  cleanQuery: string,
-  externalSignal?: AbortSignal,
-): Promise<any[]> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2800);
-  const onAbort = () => controller.abort();
-  externalSignal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    const endpoints = [
-      `/__void_api/itunes-search?term=${encodeURIComponent(cleanQuery)}&entity=song&limit=15`,
-      `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQuery)}&entity=song&limit=15`,
-    ];
-    for (const url of endpoints) {
-      if (controller.signal.aborted) break;
-      try {
-        const res = await fetch(url, { signal: controller.signal });
-        if (!res.ok) continue;
-        const json: any = await res.json();
-        if (Array.isArray(json?.results) && json.results.length > 0) {
-          return json.results;
-        }
-      } catch {
-        // Try next endpoint
-      }
-    }
-    return [];
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onAbort);
-  }
-}
-
 /**
  * Searches Spotify tracks (`source: 'Spotify'`) for the "Very High" category.
  */
@@ -376,120 +349,51 @@ export async function searchAppleMusicTracks(
   externalSignal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    // 1. Query our authorized Apple Music AMP gateway route (`/__void_api/apple-music/search`)
-    try {
-      const gwRes = await fetch(
-        `/__void_api/apple-music/search?q=${encodeURIComponent(cleanQuery)}&storefront=in&limit=${limit}`,
-        { signal: controller.signal },
-      );
-      if (gwRes.ok) {
-        const gwJson: any = await gwRes.json();
-        if (Array.isArray(gwJson?.results) && gwJson.results.length > 0) {
-          return gwJson.results.slice(0, limit);
-        }
-      }
-    } catch {
-      // Fall through to direct browser AMP API call
+    const response = await fetch(
+      appleMusicBackendUrl('search', {
+        q: cleanQuery,
+        storefront: 'in',
+        limit: String(limit),
+      }),
+      { signal: controller.signal },
+    );
+    if (!response.ok) return [];
+
+    const payload: unknown = await response.json();
+    if (
+      typeof payload !== 'object' ||
+      payload === null ||
+      !('results' in payload) ||
+      !Array.isArray(payload.results)
+    ) {
+      return [];
     }
+    const results = payload.results as SearchResult[];
+    return results
+      .slice(0, limit)
+      .flatMap((track) => {
+        const appleSongId = String(track.id || '')
+          .replace(/^apple[-_]?music:/i, '')
+          .trim();
+        if (!/^\d+$/.test(appleSongId)) return [];
 
-    // 2. Direct browser Apple Music AMP Web API call with the user's subscribed tokens
-    if (APPLE_DEV_TOKEN) {
-      try {
-        const ampRes = await fetch(
-          `https://amp-api.music.apple.com/v1/catalog/in/search?term=${encodeURIComponent(cleanQuery)}&types=songs&limit=${limit}&l=en-US&extend=audioVariants,extendedAssetUrls`,
-          {
-            headers: {
-              Authorization: `Bearer ${APPLE_DEV_TOKEN}`,
-              ...(APPLE_MEDIA_USER_TOKEN ? { 'media-user-token': APPLE_MEDIA_USER_TOKEN } : {}),
-            },
-            signal: controller.signal,
-          },
-        );
-        if (ampRes.ok) {
-          const ampJson: any = await ampRes.json();
-          const songs: any[] = Array.isArray(ampJson?.results?.songs?.data)
-            ? ampJson.results.songs.data
-            : [];
-          if (songs.length > 0) {
-            return songs.slice(0, limit).map((s: any) => {
-              const attr = s?.attributes || {};
-              const rawArt = String(attr?.artwork?.url || '');
-              const image = upgradeToUncroppedHighResArtwork(rawArt, 'Apple Music');
-              const duration = Math.round(Number(attr?.durationInMillis || 0) / 1000);
-              const appleSongId = String(s.id || '').trim();
-              const extUrls = attr?.extendedAssetUrls || {};
-              const directAppleCdnUrl = String(
-                extUrls?.plus ||
-                  extUrls?.lightweight ||
-                  (Array.isArray(attr?.previews) ? attr.previews[0]?.url : '') ||
-                  '',
-              ).trim();
-              const streamUrl = `/__void_api/apple-music/stream?id=${encodeURIComponent(appleSongId)}${directAppleCdnUrl ? `&cdn=${encodeURIComponent(directAppleCdnUrl)}` : ''}`;
-
-              return {
-                id: `apple-music:${appleSongId}`,
-                name: String(attr.name || 'Unknown Track').trim(),
-                artist: String(attr.artistName || 'Apple Music').trim(),
-                album: String(attr.albumName || 'Apple Music').trim(),
-                image,
-                downloadUrl: streamUrl,
-                fallbackUrls: directAppleCdnUrl ? [directAppleCdnUrl] : undefined,
-                duration,
-                isrc: attr.isrc || null,
-                source: 'Apple Music',
-                category: 'Hi-Res Lossless',
-                qualityBadge: 'Lossless',
-                bitrate: 3730,
-                codec: 'ALAC',
-                mimeType: 'audio/alac',
-                ogSpecBadge: 'ALAC · 24-bit · 192 kHz',
-                format: 'Hi-Res Lossless (24-bit/192kHz ALAC · Apple Music)',
-                bitDepth: 24,
-                sampleRate: 192000,
-                qualityVerified: true,
-              };
-            });
+        let cdn = Array.isArray(track.fallbackUrls) ? String(track.fallbackUrls[0] || '') : '';
+        if (!cdn && typeof track.downloadUrl === 'string') {
+          try {
+            cdn = new URL(track.downloadUrl).searchParams.get('cdn') || '';
+          } catch {
+            cdn = '';
           }
         }
-      } catch {
-        // Fall through to official Apple iTunes catalog API
-      }
-    }
 
-    // 3. Official Apple iTunes Catalog API (100% pure Apple servers)
-    const appleRows = await fetchOptionalHighResCatalogArt(cleanQuery, controller.signal);
-    return appleRows
-      .filter((r: any) => r?.trackId && r?.trackName)
-      .slice(0, limit)
-      .map((r: any) => {
-        const image = upgradeToUncroppedHighResArtwork(
-          String(r.artworkUrl100 || ''),
-          'Apple Music',
-        );
-        const duration = Math.round(Number(r.trackTimeMillis || 0) / 1000);
-        const appleSongId = String(r.trackId).trim();
-        const directAppleCdnUrl = String(r.previewUrl || '').trim();
-        return {
-          id: `apple-music:${appleSongId}`,
-          name: String(r.trackName).trim(),
-          artist: String(r.artistName || 'Apple Music').trim(),
-          album: String(r.collectionName || 'Apple Music').trim(),
-          image,
-          downloadUrl: `/__void_api/apple-music/stream?id=${encodeURIComponent(appleSongId)}${directAppleCdnUrl ? `&cdn=${encodeURIComponent(directAppleCdnUrl)}` : ''}`,
-          fallbackUrls: directAppleCdnUrl ? [directAppleCdnUrl] : undefined,
-          duration,
-          source: 'Apple Music',
-          category: 'Hi-Res Lossless',
-          qualityBadge: 'Lossless',
-          bitrate: 3730,
-          codec: 'ALAC',
-          mimeType: 'audio/alac',
-          ogSpecBadge: 'ALAC · 24-bit · 192 kHz',
-          format: 'Hi-Res Lossless (24-bit/192kHz ALAC · Apple Music)',
-          bitDepth: 24,
-          sampleRate: 192000,
-          qualityVerified: true,
-        };
+        return [{
+          ...track,
+          downloadUrl: appleMusicBackendUrl('stream', {
+            id: appleSongId,
+            ...(cdn ? { cdn } : {}),
+          }),
+          fallbackUrls: undefined,
+        }];
       });
   } finally {
     clearTimeout(timer);

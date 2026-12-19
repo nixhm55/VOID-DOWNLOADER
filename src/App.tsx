@@ -16,6 +16,7 @@ import {
 import {
   APPLE_DEV_TOKEN,
   APPLE_MEDIA_USER_TOKEN,
+  appleMusicBackendUrl,
 } from '@/api/spotifyAndAppleApi';
 import { searchAllProviders } from '@/api/unifiedSearch';
 import {
@@ -859,7 +860,9 @@ export function App({ children }: AppProps): JSX.Element {
           }
 
           try {
-            const wpRes = await fetch(`/__void_api/apple-music/webplayback?id=${encodeURIComponent(appleSongId)}`);
+            const wpRes = await fetch(
+              appleMusicBackendUrl('webplayback', { id: appleSongId }),
+            );
             if (wpRes.ok) {
               const wpData = await wpRes.json();
               const streams = Array.isArray(wpData?.streams) ? wpData.streams : [];

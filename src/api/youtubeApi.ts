@@ -451,13 +451,10 @@ export async function searchYouTube(
   if (!cleanQuery) return [];
   const audioQuery = buildYouTubeAudioSearchQuery(cleanQuery);
 
-  if (
-    typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
-  ) {
+  if (typeof window !== "undefined") {
     try {
       const localController = new AbortController();
-      const localTimer = setTimeout(() => localController.abort(), 3200);
+      const localTimer = setTimeout(() => localController.abort(), 4500);
       const onAbort = () => localController.abort();
       externalSignal?.addEventListener("abort", onAbort, { once: true });
       try {

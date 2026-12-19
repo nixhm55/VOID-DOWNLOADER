@@ -13,12 +13,14 @@ export type { QualityTier, SearchResult };
 export { detectTrackQuality, formatProviderLabel, getTrackQualityBadge };
 
 const JIOSAAVN_MIRRORS = [
-  "https://elitejiosaavn-api.vercel.app/api",
+  "/__void_api/saavn",
+  "https://saavn.sumit.co/api",
   "https://saavn.dev/api",
   "https://jiosaavn-api-privatecvc2.vercel.app",
+  "https://elitejiosaavn-api.vercel.app/api",
 ];
 
-const JIOSAAVN_TIMEOUT_MS = 5500;
+const JIOSAAVN_TIMEOUT_MS = 6500;
 
 type JioArtist = {
   id?: string | number;
@@ -230,10 +232,9 @@ async function fetchJioMirror(
   externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
 
   const targetUrl = `${baseUrl}/search/songs?query=${encodeURIComponent(cleanQuery)}&page=1&limit=${limit}`;
-  const urlsToTry = [
-    targetUrl,
-    `/__void_api/proxy?url=${encodeURIComponent(targetUrl)}`,
-  ];
+  const urlsToTry = baseUrl.startsWith("/__void_api/")
+    ? [targetUrl]
+    : [targetUrl, `/__void_api/proxy?url=${encodeURIComponent(targetUrl)}`];
 
   try {
     for (const url of urlsToTry) {
